@@ -3,8 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { buttonClass, primaryClass, errorText, Results, OperationResult } from './BetaControls';
 import { useAppStore } from '../store/useAppStore';
+import AiSettings from './AiSettings';
 
-interface Entry { id: string; source: string; destination: string | null; rule: string; action: string; size: number; warning: boolean; error: string | null }
+interface Entry { id: string; source: string; destination: string | null; rule: string; action: string; size: number; warning: boolean; error: string | null; ai_suggested_name: string | null; ai_model: string | null }
 interface Preview { id: string; entries: Entry[] }
 export default function ReviewQueue({ paths }: { paths: string[] | null }) {
   const { t } = useTranslation();
@@ -47,6 +48,7 @@ export default function ReviewQueue({ paths }: { paths: string[] | null }) {
   return <section className="space-y-4" aria-busy={busy}>
     <div className="flex flex-wrap justify-between items-center gap-3"><h2 className="text-lg font-semibold">{t('beta.review')}</h2><button className={buttonClass} onClick={refresh} disabled={busy}>{t('beta.refresh')}</button></div>
     <p className="text-sm text-text-muted">{t('beta.previewHelp')}</p>
+    <AiSettings />
     {busy && <p role="status">{t('beta.loading')}</p>}
     {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
     <Results results={results} />
@@ -63,7 +65,7 @@ export default function ReviewQueue({ paths }: { paths: string[] | null }) {
       </div>}
       <div className="space-y-2">{preview.entries.filter(e => !confirm || selected.has(e.id)).map(entry => <div key={entry.id} className="rounded-lg border border-border p-3">
         <label className="flex gap-3 items-start"><input type="checkbox" className="mt-1" checked={selected.has(entry.id)} disabled={busy || confirm || !!entry.error} onChange={() => toggle(entry.id)} />
-          <span className="min-w-0 text-sm break-all"><span className="block font-medium">{entry.source}</span><span className="block mt-1">{entry.rule} · {t(`beta.${entry.action}`)} · {entry.size.toLocaleString()} B</span><span className="block text-text-muted">{entry.destination || t('settings.rules.recycleBin')}</span></span>
+          <span className="min-w-0 text-sm break-all"><span className="block font-medium">{entry.source}</span><span className="block mt-1">{entry.rule} · {t(`beta.${entry.action}`)} · {entry.size.toLocaleString()} B</span><span className="block text-text-muted">{entry.destination || t('settings.rules.recycleBin')}</span>{entry.ai_suggested_name && <span className="block mt-1 text-text-muted">AI: {entry.ai_suggested_name}{entry.ai_model ? ` (${entry.ai_model})` : ''}</span>}</span>
         </label>
         {entry.warning && <p className="mt-2 text-sm text-amber-800 dark:text-amber-200">{t('beta.warning')}</p>}
         {entry.error && <p className="mt-2 text-sm text-text-muted">{errorText(entry.error)}</p>}

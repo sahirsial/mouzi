@@ -80,6 +80,32 @@ export interface ScheduleSettings {
   schedule_time_4: string | null;
 }
 
+// Ollama AI renaming (Intel Mac fork, see src-tauri/src/ai.rs and
+// docs/INTEL-MAC-OLLAMA.md). Mode: 'prompt' = suggest in the Review Queue
+// and wait for approval (default), 'auto' = rename immediately in silent
+// folders, 'off' = disabled.
+export interface AiSettings {
+  mode: string;
+  ollama_url: string;
+  vision_model: string;
+  text_model: string;
+  timeout_seconds: number;
+}
+
+export const defaultAiSettings: AiSettings = {
+  mode: 'prompt',
+  ollama_url: 'http://localhost:11434',
+  vision_model: 'qwen3-vl:8b',
+  text_model: 'qwen2.5:3b',
+  timeout_seconds: 60,
+};
+
+export interface AiStatus {
+  reachable: boolean;
+  models: string[];
+  ollama_url: string;
+}
+
 interface AppState {
   rules: Rule[];
   folders: WatchedFolder[];
@@ -87,6 +113,7 @@ interface AppState {
   stats: { file_type: string; count: number }[];
   settings: AppSettings | null;
   schedule: ScheduleSettings | null;
+  aiSettings: AiSettings | null;
   pendingFiles: [string, string][];
   isLoading: boolean;
   currentView: 'popup' | 'settings';
@@ -112,6 +139,9 @@ interface AppState {
   getPendingFiles: () => Promise<void>;
   getSchedule: () => Promise<void>;
   updateSchedule: (schedule: ScheduleSettings) => Promise<void>;
+  loadAiSettings: () => Promise<void>;
+  saveAiSettings: (settings: AiSettings) => Promise<void>;
+  getAiStatus: () => Promise<AiStatus>;
   exportRules: (path: string) => Promise<void>;
   importRules: (path: string, replace: boolean) => Promise<number>;
 }
@@ -123,6 +153,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stats: [],
   settings: null,
   schedule: null,
+  aiSettings: null,
   pendingFiles: [],
   isLoading: false,
   currentView: 'popup',
@@ -284,6 +315,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   updateSchedule: async (schedule) => {
     await invoke('update_schedule_cmd', { schedule });
     set({ schedule });
+  },
+
+  loadAiSettings: async () => {
+    try {
+      const aiSettings = await invoke<AiSettings>('get_ai_settings_cmd');
+      set({ aiSettings });
+    } catch (e) {
+      console.error('loadAiSettings failed:', e);
+    }
+  },
+
+  saveAiSettings: async (aiSettings) => {
+    await invoke('update_ai_settings_cmd', { settings: aiSettings });
+    set({ aiSettings });
+  },
+
+  getAiStatus: async () => {
+    return await invoke<AiStatus>('ai_status_cmd');
   },
 
   exportRules: async (path) => {
