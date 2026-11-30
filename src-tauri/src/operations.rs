@@ -185,6 +185,77 @@ pub fn destination_for(
     Err("Too many destination conflicts".into())
 }
 
+/// Destination for an AI-suggested name: the same folder the rule would move
+/// the file to, but with the AI name instead of the rule's output name.
+/// Rename-only rules keep their template (AI does not override templates).
+/// Collision handling mirrors `destination_for` ("Name (1)", "Name (2)", ...).
+pub fn ai_destination_for(
+    file: &FileInfo,
+    rule: &Rule,
+    ai_name: &str,
+    reserved: &mut HashSet<String>,
+) -> Result<Option<PathBuf>, String> {
+    if rule.action == "rename" {
+        return destination_for(file, rule, reserved);
+    }
+    rules::validate_rule(rule)?;
+    if ["delete", "ignore"].contains(&rule.action.as_str()) {
+        return Ok(None);
+    }
+    let output = rules::output_file_info(file, rule);
+    let parent = file.path.parent().ok_or("Missing parent folder")?;
+    let folder = rules::resolve_destination(&rule.destination, &output);
+    let folder = if folder.is_absolute() {
+        folder
+    } else {
+        parent.join(folder)
+    };
+    let proposed = folder.join(ai_name);
+    if path_key(&proposed) == path_key(&file.path)
+        || (proposed.exists()
+            && fs::canonicalize(&proposed).ok() == fs::canonicalize(&file.path).ok())
+    {
+        return Err("preview.unchanged".into());
+    }
+    let stem = Path::new(ai_name)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let ext = Path::new(ai_name)
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 0..10000 {
+        let candidate = if index == 0 {
+            proposed.clone()
+        } else {
+            folder.join(format!("{stem} ({index}){ext}"))
+        };
+        let key = path_key(&candidate);
+        if !candidate.try_exists().map_err(|e| e.to_string())? && !reserved.contains(&key) {
+            reserved.insert(key);
+            return Ok(Some(candidate));
+        }
+    }
+    Err("Too many destination conflicts".into())
+}
+
+/// Auto-mode AI rename: ask Ollama for a name, then execute the rule with
+/// that name. On any AI failure, returns Err so the caller falls back to the
+/// normal rule instead of renaming.
+pub fn execute_rule_with_ai_name(
+    file: &FileInfo,
+    rule: &Rule,
+    settings: &crate::ai::AiSettings,
+) -> Result<Option<String>, String> {
+    let (name, _model) = crate::ai::suggest_name(&file.path, file, settings)?
+        .ok_or("No AI suggestion")?;
+    let mut reserved = HashSet::new();
+    let dest = ai_destination_for(file, rule, &name, &mut reserved)?;
+    execute_destination(&file.path, rule, dest.as_deref())?;
+    Ok(dest.map(|p| p.to_string_lossy().to_string()))
+}
+
 // create_new reserves the destination atomically, including on another drive.
 // A failing copy leaves the source in place; a failing removal keeps both copies.
 pub fn move_without_overwrite(source: &Path, destination: &Path) -> Result<(), String> {
@@ -337,6 +408,10 @@ pub struct PreviewEntry {
     pub size: u64,
     pub warning: bool,
     pub error: Option<String>,
+    /// AI-suggested filename (with extension), shown in the Review Queue.
+    pub ai_suggested_name: Option<String>,
+    /// Ollama model that produced the suggestion, e.g. "qwen3-vl:8b".
+    pub ai_model: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Preview {
@@ -403,6 +478,10 @@ pub fn preview(paths: Option<Vec<String>>) -> Result<Preview, String> {
     let mut reserved = HashSet::new();
     let mut items = Vec::new();
     let mut entries = Vec::new();
+    // Ollama AI renaming (Intel fork): settings are read once per preview;
+    // suggestions are capped because Ollama on an Intel CPU is slow.
+    let ai_settings = crate::ai::get_ai_settings().unwrap_or_default();
+    let mut ai_suggestions = 0usize;
     let mut paths = paths;
     paths.sort();
     for path in paths {
@@ -435,6 +514,8 @@ pub fn preview(paths: Option<Vec<String>>) -> Result<Preview, String> {
             size: file.size,
             warning: suspicious_name(&path),
             error: None,
+            ai_suggested_name: None,
+            ai_model: None,
         };
         let result = (|| -> Result<(String, std::time::SystemTime), String> {
             if rules::is_file_locked(&path) {
@@ -442,6 +523,32 @@ pub fn preview(paths: Option<Vec<String>>) -> Result<Preview, String> {
             }
             let dest = destination_for(&file, &rule, &mut reserved)?;
             entry.destination = dest.map(|d| d.to_string_lossy().into());
+            // Ollama AI rename: suggest a content-based name for junk-named
+            // files and show it in the Review Queue (Prompt mode). The AI
+            // destination replaces the rule destination in the preview;
+            // apply() then moves the file there unchanged.
+            if ai_settings.mode != "off"
+                && ai_suggestions < crate::ai::MAX_AI_SUGGESTIONS_PER_PREVIEW
+                && crate::ai::is_ai_eligible(&file)
+                && crate::ai::is_junk_name(&file.name)
+            {
+                match crate::ai::suggest_name(&path, &file, &ai_settings) {
+                    Ok(Some((name, model))) => {
+                        if let Ok(Some(ai_dest)) =
+                            ai_destination_for(&file, &rule, &name, &mut reserved)
+                        {
+                            entry.ai_suggested_name = Some(name);
+                            entry.ai_model = Some(model);
+                            entry.destination = Some(ai_dest.to_string_lossy().into());
+                        }
+                        ai_suggestions += 1;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("[ai] suggestion failed for {}: {e}", path.display());
+                    }
+                }
+            }
             let modified = fs::metadata(&path)
                 .and_then(|m| m.modified())
                 .map_err(|e| e.to_string())?;

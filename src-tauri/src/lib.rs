@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod archive;
 #[cfg(test)]
 mod beta_tests;
@@ -12,6 +13,7 @@ pub mod scheduler;
 pub mod tray;
 pub mod watcher;
 
+use ai::*;
 use commands::*;
 use db::{init_db, FOLDER_MODE_SILENT};
 use directories::ProjectDirs;
@@ -180,6 +182,10 @@ pub fn run() {
             undo_all_cmd,
             get_settings_cmd,
             update_settings_cmd,
+            get_ai_settings_cmd,
+            update_ai_settings_cmd,
+            ai_status_cmd,
+            ai_suggest_cmd,
             enable_autostart_cmd,
             disable_autostart_cmd,
             is_autostart_enabled_cmd,

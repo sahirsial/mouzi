@@ -346,6 +346,25 @@ pub fn execute_rule(file_info: &FileInfo, rule: &Rule) -> Result<Option<String>,
     Ok(dest.map(|p| p.to_string_lossy().to_string()))
 }
 
+/// True when the file sits in an enabled watched folder in auto (silent) mode.
+fn is_silent_folder(path: &Path) -> bool {
+    let Ok(folders) = get_watched_folders() else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    folders.iter().any(|folder| {
+        folder.enabled
+            && is_folder_auto_mode(&folder.mode)
+            && parent
+                .canonicalize()
+                .ok()
+                .zip(fs::canonicalize(&folder.path).ok())
+                .is_some_and(|(a, b)| a == b)
+    })
+}
+
 pub fn process_file(
     path: &Path,
     bypass_grace: bool,
@@ -411,8 +430,38 @@ pub fn process_file_in_run(
     if crate::operations::suspicious_name(path) {
         return Ok(None);
     }
+
+    // Ollama AI renaming (Intel Mac fork, see src-tauri/src/ai.rs): after
+    // rule matching, before the file is moved.
+    let mut ai_dest: Option<String> = None;
+    if crate::ai::is_ai_eligible(&file_info) && crate::ai::is_junk_name(&file_info.name) {
+        if let Ok(settings) = crate::ai::get_ai_settings() {
+            if settings.mode != "off" {
+                if settings.mode == "auto" && is_silent_folder(&file_info.path) {
+                    // Silent folder in Auto mode: rename via Ollama first.
+                    // Any AI failure falls back to the normal rule below.
+                    match crate::operations::execute_rule_with_ai_name(&file_info, &rule, &settings)
+                    {
+                        Ok(dest) => ai_dest = dest,
+                        Err(e) => {
+                            eprintln!("[ai] Ollama rename failed, using normal rule: {e}")
+                        }
+                    }
+                } else {
+                    // Prompt mode (or a manual / suggest / paused folder):
+                    // never auto-organize a junk-named file; it is collected
+                    // by the Review Queue, where the user approves the AI name.
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     let fingerprint = crate::operations::fingerprint(path)?;
-    let dest = execute_rule(&file_info, &rule)?;
+    let dest = match ai_dest {
+        Some(dest) => Some(dest),
+        None => execute_rule(&file_info, &rule)?,
+    };
 
     let log = ActionLog {
         id: None,
